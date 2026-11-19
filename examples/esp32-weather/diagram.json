@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "author": "wokwi-diagram skill",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "wokwi-esp32-devkit-v1", "id": "esp", "top": 0, "left": 0, "attrs": {} },
+    { "type": "wokwi-lcd1602", "id": "lcd", "top": -20, "left": 190, "attrs": {"pins": "i2c"} },
+    { "type": "wokwi-dht22", "id": "dht", "top": 150, "left": 230, "attrs": {} },
+    { "type": "wokwi-buzzer", "id": "bz", "top": 40, "left": -150, "attrs": {} },
+    { "type": "wokwi-text", "id": "title", "top": -75, "left": 0, "attrs": {"text": "ESP32 weather station: DHT22 + I2C LCD + buzzer"} }
+  ],
+  "connections": [
+    [ "lcd:SCL", "esp:D22", "gold", [ "h-92.7" ] ],
+    [ "lcd:SDA", "esp:D21", "blue", [ "h-68.42", "v31.9" ] ],
+    [ "lcd:GND", "esp:GND.1", "black", [ "h-61.42", "v137" ] ],
+    [ "lcd:VCC", "esp:VIN", "red", [ "h-77.42", "v-31.5", "h-135.58", "v168.5" ] ],
+    [ "dht:SDA", "esp:D15", "green", [ "v13.82", "h-114.92", "v-139.22" ] ],
+    [ "dht:VCC", "esp:3V3", "red", [ "h-71.85", "v-106.4" ] ],
+    [ "dht:GND", "esp:GND.1", "black", [ "v20.82", "h-155.22", "v-136.72" ] ],
+    [ "bz:1", "esp:GND.2", "black", [ "v25" ] ],
+    [ "bz:2", "esp:D13", "purple", [ "v15.5" ] ]
+  ],
+  "dependencies": {}
+}

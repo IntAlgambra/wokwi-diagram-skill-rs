@@ -1,0 +1,27 @@
+[package]
+name = "wokwi-diagram"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+description = "Render Wokwi diagram.json wiring diagrams to PNG locally"
+
+[[bin]]
+name = "wokwi-diagram"
+path = "src/main.rs"
+
+[dependencies]
+chromiumoxide = { version = "0.9.1", features = ["fetcher", "rustls", "zip8"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "fs"] }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+directories = "6"
+tempfile = "3"
+anyhow = "1"
+
+[profile.release]
+lto = true
+strip = true
