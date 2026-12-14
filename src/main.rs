@@ -21,8 +21,9 @@ use util::js_parse_float;
 
 const HELP: &str = r#"Usage:
   wokwi-diagram <diagram.json> [options]    render diagram to PNG and print a layout report
-  wokwi-diagram --pins <type> [--attrs JSON] list a part's pins with coordinates ("all" = every type)
-  wokwi-diagram --list                       list all part types this renderer can draw
+  wokwi-diagram --pins <type> [--attrs JSON] [diagram.json]
+                                             list a part's pins with coordinates ("all" = every type)
+  wokwi-diagram --list [diagram.json]        list all part types this renderer can draw
   wokwi-diagram --setup-browser              download Chromium for rendering (only if no Chrome/Edge is installed)
   wokwi-diagram --setup-boards               download Wokwi board drawings (board-* part types)
 
@@ -39,6 +40,12 @@ Options:
   --check              validate and report only, do not write a PNG
   --strict             exit with code 2 when there are layout warnings
   --json               print the report as JSON
+
+Custom parts (modules missing from every library):
+  board-<name> is drawn from <name>/board.json + <name>/board.svg (wokwi-boards format,
+  sizes and pin positions in mm), looked up in boards/ next to the diagram (or the current
+  folder for --pins/--list without a diagram), then in the per-user library
+  (%APPDATA%\wokwi-diagram\boards on Windows, ~/.config/wokwi-diagram/boards on Linux).
 "#;
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
@@ -106,11 +113,14 @@ async fn run(args: &Args) -> anyhow::Result<i32> {
             return Ok(1);
         }
     };
+    let project = render::project_dir(args.input.as_deref());
     let result = if args.list {
-        render::cmd_list(&session).await.map(|()| 0)
+        render::cmd_list(&session, &project).await.map(|()| 0)
     } else if let Some(t) = &args.pins {
         let attrs = args.attrs.clone().unwrap_or_else(|| serde_json::json!({}));
-        render::cmd_pins(&session, t, &attrs).await.map(|()| 0)
+        render::cmd_pins(&session, t, &attrs, &project)
+            .await
+            .map(|()| 0)
     } else {
         render::cmd_render(&session, args).await
     };

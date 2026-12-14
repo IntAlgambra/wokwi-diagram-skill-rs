@@ -13,18 +13,21 @@ Everything runs locally; nothing is uploaded.
 
 The skill folder (call it `SKILL_DIR`) is the folder containing this file, normally
 `~/.omp/agent/skills/wokwi-diagram` (global) or `.omp/skills/wokwi-diagram` (project).
-Its files are also readable as `skill://wokwi-diagram/<path>`. The renderer is the
-`wokwi-diagram` command; run it from the user's project folder:
+The skill uses only this file and `SKILL_DIR/references/parts.md` (also readable as
+`skill://wokwi-diagram/references/parts.md`). Everything else is done by the
+`wokwi-diagram` command, a standalone program on PATH; run it from the user's project folder:
 
 ```bash
 wokwi-diagram path/to/diagram.json [options]
 ```
 
 If the command is not found, tell the user to install it with
-`cargo install --path "$SKILL_DIR"` (needs Rust), or to download
-`wokwi-diagram-x86_64-pc-windows-msvc.exe` from the project's GitHub Releases page, rename it
-to `wokwi-diagram.exe` and put it on PATH. If it reports `Could not start a headless browser`,
+`cargo install --git https://github.com/IntAlgambra/wokwi-diagram-skill-rs` (needs Rust), or
+to download `wokwi-diagram-x86_64-pc-windows-msvc.exe` from
+https://github.com/IntAlgambra/wokwi-diagram-skill-rs/releases, rename it to
+`wokwi-diagram.exe` and put it on PATH. If it reports `Could not start a headless browser`,
 run `wokwi-diagram --setup-browser` once (downloads Chromium), then retry.
+`wokwi-diagram --help` lists every command and option.
 
 ## Workflow
 
@@ -35,6 +38,8 @@ run `wokwi-diagram --setup-browser` once (downloads Chromium), then retry.
    Prefer `source: element` parts; `builtin` parts are good; `generic` ones are drawn as
    labelled boxes. Board types (`board-esp32-devkit-c-v4`, `board-ssd1306`,
    `board-pi-pico-w`, ...) need `wokwi-diagram --setup-boards` once (ask the user before running it).
+   **Module missing everywhere** (not in parts.md, not in `--list`, not on wokwi.com)? Create it
+   as a custom part (see "Custom parts") instead of settling for a `generic` box.
 2. **Lay out parts** (rules below) and write `diagram.json` with every connection's steps
    as `[]`.
 3. **Render with auto-routing:** `wokwi-diagram diagram.json --autoroute`.
@@ -117,6 +122,58 @@ To hand-tune a wire, read its pin coordinates from the report (`uno:13 (125,9)`)
 deltas, and make the first step leave the pin perpendicular to the part edge (straight up out
 of a top header, left out of a left header). Keep parallel wires 7+ px apart.
 
+## Custom parts
+
+For a module no library has (a vendor dev board, a breakout), draw it yourself. A custom part
+`board-<name>` is a folder `<name>/` with two files in Wokwi's own board format
+(github.com/wokwi/wokwi-boards): `board.json` (size and pins, in **mm**) and `board.svg`
+(the drawing). The renderer looks for the folder in `boards/` next to `diagram.json` first,
+then in the per-user library (`%APPDATA%\wokwi-diagram\boards` on Windows,
+`~/.config/wokwi-diagram/boards` on Linux, `~/Library/Application Support/wokwi-diagram/boards`
+on macOS). A custom part wins over every other source with the same type name.
+
+1. **Collect facts** from the vendor's wiki/product page: the pinout image (pin names and
+   order exactly as silkscreened), the dimension drawing (outline in mm), a photo of the side
+   with the connectors, and the schematic when the pinout image is unclear. Check which side
+   the pins are on and which end is pin 1. Never invent pins.
+2. **board.json** (comments allowed):
+
+   ```json
+   {
+     "name": "Vendor Module", "version": 1, "author": "...",
+     "width": 25.4, "height": 20.32,
+     "pins": {
+       "VCC": { "x": 1.27, "y": 0, "target": "power(3.3)" },
+       "GND": { "x": 3.81, "y": 0, "target": "GND" },
+       "SDA": { "x": 6.35, "y": 0, "target": "" }
+     }
+   }
+   ```
+
+   `width`/`height` are the drawing's size. Pin `x`/`y` (mm from the top-left) is where a
+   wire attaches: on the outer edge of the drawing, centred on the drawn pin/pad. Pin names
+   follow Wokwi conventions: silkscreen names, repeated names numbered `GND.1`, `GND.2`;
+   GPIOs as the board's family does it (`GP16` on RP2040 boards). `target` is only used by
+   wokwi.com; this renderer ignores it.
+3. **board.svg**: root `<svg xmlns="http://www.w3.org/2000/svg" width="<W>mm"
+   height="<H>mm" viewBox="0 0 <W> <H>">` with W/H equal to board.json, so 1 user unit = 1 mm.
+   Draw the side that shows the pins (often the back), in flat colours: board outline,
+   headers/pads exactly at the pin coordinates, the main chips/connectors/buttons so the
+   module is recognisable, and a readable label next to **every** pin (font-size 1.2-1.6).
+   Self-contained only: no external images, fonts, scripts or CSS files.
+   - Headers at 2.54 mm pitch: put pins on the edge, one per hole.
+   - Fine-pitch connectors (JST-SH 1.0 mm, GH 1.25 mm, FPC) are too dense to wire: draw the
+     connector to scale plus a fan-out cable ending in 2.54 mm terminals along an edge, with
+     a coloured tag per lead (red power, black GND, green GPIO, pink control), and put the
+     pins on the terminals. Battery JST plugs: short red/black pigtail to the edge.
+4. **Check**: `wokwi-diagram --pins board-<name> path/to/diagram.json` (the diagram path
+   tells it where `boards/` is). Fix every `WARNING` (size mismatch between svg and json, no
+   viewBox, pins outside the board). Then render a diagram that uses it with `--show-pins`
+   and **look**: every pin marker must sit on its drawn pad and label. Iterate on the files.
+5. Keep the part with the project (`boards/` next to the diagram). If the user wants it in
+   every project, copy the folder into the per-user library. On wokwi.com a custom part only
+   loads through "Load custom board file..." (F1 in the code editor), as `wokwi-custom-board`.
+
 ## Breadboards
 
 Types `wokwi-breadboard`, `wokwi-breadboard-half`, `wokwi-breadboard-mini`. Holes are
@@ -133,6 +190,7 @@ is more than 3 px from its hole. Jumper wires go hole to hole with normal colour
 - `builtin` drawings (74HC595, ATtiny85, A4988, relay module, TM1637, Pi Pico, breadboards)
   and `generic` modules are approximations: pin names match Wokwi, but on wokwi.com a wire
   end may need a small nudge.
-- Unknown types render as a plain blue placeholder box with a WARNING - fix the type name.
+- Unknown types render as a plain blue placeholder box with a WARNING - fix the type name,
+  or create the part (see "Custom parts").
 - Get the electronics right too: LEDs need a series resistor, 3.3 V boards must not get
   5 V signals, I2C needs SDA/SCL on the board's I2C pins, pins must match the user's code.

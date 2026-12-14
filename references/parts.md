@@ -11,6 +11,8 @@ tables of the Wokwi docs. Pin names here are exactly what goes into `connections
 - **text** – a free text label (`attrs.text`).
 - **generic** – no drawing available; rendered as a labelled module with the documented
   pin names. Fine for documentation, but prefer an element/builtin part when one fits.
+- **custom** – a part you created (`boards/<name>/board.json` + `board.svg` next to the
+  diagram, or in the per-user library); not listed here, see "Custom parts" in SKILL.md.
 
 Pins that change with attributes: `wokwi-lcd1602` / `wokwi-lcd2004` with
 `"attrs": { "pins": "i2c" }` have only `GND, VCC, SDA, SCL` (use this for I2C backpack LCDs).

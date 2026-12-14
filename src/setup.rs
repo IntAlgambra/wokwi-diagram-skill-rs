@@ -21,6 +21,14 @@ pub fn cache_root() -> Result<PathBuf> {
     Ok(dirs.cache_dir().join("wokwi-diagram"))
 }
 
+/// The per-user library of custom parts (`board-<name>` = `<dir>/<name>/board.json + board.svg`):
+/// `%APPDATA%\wokwi-diagram\boards` on Windows, the platform config dir elsewhere. Kept out
+/// of the cache folder because these are user-written files.
+pub fn user_boards_dir() -> Option<PathBuf> {
+    let dirs = directories::BaseDirs::new()?;
+    Some(dirs.config_dir().join("wokwi-diagram").join("boards"))
+}
+
 /// The downloaded `boards` folder, if `--setup-boards` has been run.
 pub fn boards_dir() -> Option<PathBuf> {
     let dir = cache_root().ok()?.join("wokwi-boards").join("boards");

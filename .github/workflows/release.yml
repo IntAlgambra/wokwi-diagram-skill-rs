@@ -12,6 +12,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release --locked
       - run: Copy-Item target/release/wokwi-diagram.exe wokwi-diagram-x86_64-pc-windows-msvc.exe
+      # The skill itself: only the files the agent reads, in a wokwi-diagram/ folder.
+      - run: |
+          New-Item -ItemType Directory -Path pkg/wokwi-diagram/references | Out-Null
+          Copy-Item SKILL.md pkg/wokwi-diagram/
+          Copy-Item references/* pkg/wokwi-diagram/references/
+          Compress-Archive -Path pkg/wokwi-diagram -DestinationPath wokwi-diagram-skill.zip
       - uses: softprops/action-gh-release@v2
         with:
-          files: wokwi-diagram-x86_64-pc-windows-msvc.exe
+          files: |
+            wokwi-diagram-x86_64-pc-windows-msvc.exe
+            wokwi-diagram-skill.zip

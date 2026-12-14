@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "author": "wokwi-diagram skill",
+  "editor": "wokwi",
+  "parts": [
+    { "type": "board-waveshare-rp2040-touch-lcd-1-28", "id": "lcd", "top": 0, "left": 0, "attrs": {} },
+    { "type": "wokwi-potentiometer", "id": "pot1", "top": -150, "left": -60, "attrs": {} },
+    { "type": "wokwi-pushbutton", "id": "btn1", "top": -110, "left": 170, "attrs": {"color": "green"} },
+    { "type": "wokwi-text", "id": "title", "top": -200, "left": -40, "attrs": {"text": "RP2040-Touch-LCD-1.28: knob on GP26, button on GP16"} }
+  ],
+  "connections": [
+    [ "pot1:SIG", "lcd:GP26", "green", [ "v62.5", "h58.27" ] ],
+    [ "pot1:VCC", "lcd:ADC_AVDD", "red", [ "v55.5", "h86.67" ] ],
+    [ "pot1:GND", "lcd:GND.2", "black", [ "v48.5", "h116.27" ] ],
+    [ "btn1:1.l", "lcd:GP16", "blue", [ "h-103.93" ] ],
+    [ "btn1:2.r", "lcd:GND.1", "black", [ "h12.28", "v59", "h-125.61" ] ]
+  ],
+  "dependencies": {}
+}

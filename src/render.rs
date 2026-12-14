@@ -14,8 +14,9 @@ use crate::browser::{
     DrawArgs, DrawBox, Measured, PageSpec, Session, confirmed_tags, draw_and_screenshot, open_page,
     place_parts,
 };
-use crate::parts::{BBox, PartDef, Pin, Pt, Source, list_types, resolve_part};
+use crate::parts::{BBox, PartDef, Pin, Pt, Source, custom_dirs, list_types, resolve_part};
 use crate::route::{check_layout, part_box, pin_position, route_wire};
+use crate::setup::user_boards_dir;
 use crate::util::{
     esc, fmt_num as f, js_number_or_zero, js_round, js_string, js_truthy, num, round2,
 };
@@ -369,7 +370,18 @@ fn page_spec<'a>(t: &'a str, def: &'a PartDef, attrs: &'a Value) -> PageSpec<'a>
     }
 }
 
-pub async fn cmd_pins(session: &Session, t: &str, attrs: &Value) -> Result<()> {
+/// The folder whose `boards/` holds the project's custom parts: the diagram's folder when a
+/// diagram is given, else the current directory.
+pub fn project_dir(input: Option<&str>) -> PathBuf {
+    input
+        .map(Path::new)
+        .and_then(Path::parent)
+        .unwrap_or(Path::new(""))
+        .to_path_buf()
+}
+
+pub async fn cmd_pins(session: &Session, t: &str, attrs: &Value, project: &Path) -> Result<()> {
+    let custom = custom_dirs(project);
     let page = open_page(session, 1.0).await?;
     let tags = confirmed_tags(&page).await?;
     let spec = page_spec;
@@ -382,8 +394,8 @@ pub async fn cmd_pins(session: &Session, t: &str, attrs: &Value) -> Result<()> {
     if t == "all" {
         // Compact reference of every type: name, size and pin names (used to build references/parts.md)
         let empty = json!({});
-        for it in list_types(&tags) {
-            let def = resolve_part(&it.type_, &[], &tags)?;
+        for it in list_types(&tags, &custom) {
+            let def = resolve_part(&it.type_, &[], &tags, &custom)?;
             let m = place_parts(&page, &[spec(&it.type_, &def, &empty)])
                 .await?
                 .remove(0);
@@ -418,7 +430,7 @@ pub async fn cmd_pins(session: &Session, t: &str, attrs: &Value) -> Result<()> {
         page.close().await?;
         return Ok(());
     }
-    let def = resolve_part(t, &[], &tags)?;
+    let def = resolve_part(t, &[], &tags, &custom)?;
     let m = place_parts(&page, &[spec(t, &def, attrs)]).await?.remove(0);
     let pins = if def.source == Source::Element {
         m.pins.clone().unwrap_or_default()
@@ -442,6 +454,9 @@ pub async fn cmd_pins(session: &Session, t: &str, attrs: &Value) -> Result<()> {
             }
         );
     }
+    for issue in &def.issues {
+        println!("  WARNING: {issue}");
+    }
     if pins.is_empty() {
         println!("  no pins");
     }
@@ -459,16 +474,17 @@ pub async fn cmd_pins(session: &Session, t: &str, attrs: &Value) -> Result<()> {
     Ok(())
 }
 
-pub async fn cmd_list(session: &Session) -> Result<()> {
+pub async fn cmd_list(session: &Session, project: &Path) -> Result<()> {
     let page = open_page(session, 1.0).await?;
     let tags = confirmed_tags(&page).await?;
     page.close().await?;
-    let items = list_types(&tags);
+    let items = list_types(&tags, &custom_dirs(project));
     let mut by: HashMap<Source, Vec<&str>> = HashMap::new();
     for it in &items {
         by.entry(it.source).or_default().push(&it.type_);
     }
     let titles = [
+        (Source::Custom, "custom (your part files)"),
         (Source::Element, "element (Wokwi Elements library)"),
         (Source::Builtin, "builtin (shipped drawings, breadboards)"),
         (Source::Board, "board (from wokwi-boards cache)"),
@@ -488,6 +504,11 @@ pub async fn cmd_list(session: &Session) -> Result<()> {
             "\n(board-* types such as board-esp32-devkit-c-v4: run \"wokwi-diagram --setup-boards\" to enable)"
         );
     }
+    println!(
+        "\n(custom parts: board-<name> is read from <name>/board.json + board.svg in {} or {})",
+        project.join("boards").display(),
+        user_boards_dir().map_or_else(|| "-".to_string(), |d| d.display().to_string())
+    );
     Ok(())
 }
 
@@ -539,6 +560,7 @@ pub async fn cmd_render(session: &Session, args: &Args) -> Result<i32> {
         }
     }
 
+    let custom = custom_dirs(input.parent().unwrap_or(Path::new("")));
     let page = open_page(session, args.scale).await?;
     let tags = confirmed_tags(&page).await?;
 
@@ -574,7 +596,15 @@ pub async fn cmd_render(session: &Session, args: &Args) -> Result<i32> {
         if !ids.insert(id.clone()) {
             errors.push(format!(r#"duplicate part id "{id}""#));
         }
-        let def = resolve_part(&ty, referenced.get(&id).map_or(&[][..], |v| v), &tags)?;
+        let def = resolve_part(
+            &ty,
+            referenced.get(&id).map_or(&[][..], |v| v),
+            &tags,
+            &custom,
+        )?;
+        for issue in &def.issues {
+            warnings.push(format!("{id} ({ty}): {issue}"));
+        }
         if def.source == Source::Generic {
             if def.known {
                 notes.push(format!(
@@ -1017,6 +1047,7 @@ mod tests {
         for text in [
             include_str!("../examples/blink-button/diagram.json"),
             include_str!("../examples/esp32-weather/diagram.json"),
+            include_str!("../examples/rp2040-touch-lcd/diagram.json"),
         ] {
             let text = text.replace("\r\n", "\n");
             let d: Value = serde_json::from_str(&text).unwrap();

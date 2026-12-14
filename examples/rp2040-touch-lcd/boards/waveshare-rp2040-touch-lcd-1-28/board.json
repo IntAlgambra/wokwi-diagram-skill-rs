@@ -1,0 +1,29 @@
+{
+  /* Custom part for wokwi-diagram: part type "board-waveshare-rp2040-touch-lcd-1-28".
+     Back (component) side, USB-C down. The 12-pin SH1.0 connector (1.0 mm pitch) is drawn
+     with a fan-out cable ending in 2.54 mm terminals along the top edge; the MX1.25
+     battery connector with a pigtail to the right edge. Sizes and positions in mm. */
+  "name": "Waveshare RP2040-Touch-LCD-1.28",
+  "version": 1,
+  "description": "RP2040 board with 1.28in round GC9A01 touch LCD (CST816S), QMI8658 IMU, Li-ion charger",
+  "author": "wokwi-diagram skill",
+  "mcu": "rp2040",
+  "width": 40.5,
+  "height": 55.5,
+  "pins": {
+    "GP28": { "x": 4.78, "y": 0, "target": "GPIO28" },
+    "GP27": { "x": 7.32, "y": 0, "target": "GPIO27" },
+    "GP26": { "x": 9.86, "y": 0, "target": "GPIO26" },
+    "GP18": { "x": 12.4, "y": 0, "target": "GPIO18" },
+    "GP17": { "x": 14.94, "y": 0, "target": "GPIO17" },
+    "GP16": { "x": 17.48, "y": 0, "target": "GPIO16" },
+    "ADC_AVDD": { "x": 20.02, "y": 0, "target": "power(3.3)" },
+    "GND.2": { "x": 22.56, "y": 0, "target": "GND" },
+    "BOOT": { "x": 25.1, "y": 0, "target": "QSPI_SS" },
+    "RUN": { "x": 27.64, "y": 0, "target": "RUN" },
+    "VSYS": { "x": 30.18, "y": 0, "target": "power(5)" },
+    "GND.1": { "x": 32.72, "y": 0, "target": "GND" },
+    "BAT+": { "x": 40.5, "y": 32.6, "target": "power(3.7)" },
+    "BAT-": { "x": 40.5, "y": 35.14, "target": "GND" }
+  }
+}

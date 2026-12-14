@@ -1,6 +1,11 @@
 // Part registry for the local Wokwi diagram renderer.
 //
-// Four sources of parts, tried in this order:
+// Five sources of parts, tried in this order:
+//   0. "custom"   - part files written by the user for modules nobody has drawn yet:
+//                   `board-<name>` is read from `<name>/board.json` + `<name>/board.svg`
+//                   (wokwi-boards format) in `boards/` next to the diagram, then in the
+//                   per-user library (`user_boards_dir`). Checked first so a custom part can
+//                   also replace any shipped drawing.
 //   1. "builtin"  - parts drawn from SVGs shipped in assets/parts (MIT, from wokwi-docs)
 //                   plus generated breadboards and wokwi-text
 //   2. "element"  - Web Components from @wokwi/elements (MIT), rendered in the browser
@@ -13,11 +18,11 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::setup::boards_dir;
+use crate::setup::{boards_dir, user_boards_dir};
 use crate::util::{esc, fmt_num as f, js_fixed, to_fixed};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -44,6 +49,7 @@ pub struct BBox {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
+    Custom,
     Builtin,
     Element,
     Board,
@@ -54,6 +60,7 @@ pub enum Source {
 impl Source {
     pub fn as_str(self) -> &'static str {
         match self {
+            Source::Custom => "custom",
             Source::Builtin => "builtin",
             Source::Element => "element",
             Source::Board => "board",
@@ -70,6 +77,8 @@ pub struct PartDef {
     pub pins: Vec<Pin>,
     pub svg: Option<String>,
     pub known: bool,
+    /// Problems found in a custom part's files (reported as warnings).
+    pub issues: Vec<String>,
 }
 
 /// Size, pins and SVG of a drawing generated or shipped by this crate.
@@ -89,6 +98,7 @@ impl Drawing {
             pins: self.pins,
             svg: Some(self.svg),
             known: false,
+            issues: Vec::new(),
         }
     }
 }
@@ -1262,7 +1272,7 @@ const BOARD_ALIASES: [(&str, &str); 3] = [
     ("wokwi-nokia-5110-screen", "nokia-5110"),
 ];
 
-pub fn board_dir_for(t: &str) -> Option<PathBuf> {
+fn board_dir_for(t: &str) -> Option<PathBuf> {
     let boards = boards_dir()?;
     let name = BOARD_ALIASES
         .iter()
@@ -1273,24 +1283,122 @@ pub fn board_dir_for(t: &str) -> Option<PathBuf> {
     (dir.join("board.json").exists() && dir.join("board.svg").exists()).then_some(dir)
 }
 
+/// Folders holding custom part files, in priority order: `boards/` in `project` (the
+/// diagram's folder), then the per-user library. Only existing folders are returned.
+pub fn custom_dirs(project: &Path) -> Vec<PathBuf> {
+    [Some(project.join("boards")), user_boards_dir()]
+        .into_iter()
+        .flatten()
+        .filter(|d| d.is_dir())
+        .collect()
+}
+
+/// The custom part folder for `board-<name>`. A folder with a board.json is taken even
+/// without board.svg, so the missing file is reported instead of silently ignored.
+fn custom_dir_for(t: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let name = t.strip_prefix("board-")?;
+    dirs.iter()
+        .map(|d| d.join(name))
+        .find(|d| d.join("board.json").is_file())
+}
+
 fn board(dir: &Path) -> Result<Drawing> {
-    let def = read_json_loose(&dir.join("board.json"))?;
+    let json = dir.join("board.json");
+    let def = read_json_loose(&json)?;
     let svg = std::fs::read_to_string(dir.join("board.svg"))
         .with_context(|| format!("cannot read {}", dir.join("board.svg").display()))?;
-    let num = |v: &serde_json::Value| v.as_f64().unwrap_or(f64::NAN);
+    let length = |v: Option<&serde_json::Value>, what: &str| {
+        v.and_then(serde_json::Value::as_f64)
+            .map(mm)
+            .ok_or_else(|| anyhow!("{}: {what} must be a number (mm)", json.display()))
+    };
     let pins = match def.get("pins") {
         Some(serde_json::Value::Object(m)) => m
             .iter()
-            .map(|(name, p)| pin(name.clone(), mm(num(&p["x"])), mm(num(&p["y"]))))
-            .collect(),
+            .map(|(name, p)| {
+                Ok(pin(
+                    name.clone(),
+                    length(p.get("x"), &format!("pins.{name}.x"))?,
+                    length(p.get("y"), &format!("pins.{name}.y"))?,
+                ))
+            })
+            .collect::<Result<_>>()?,
         _ => Vec::new(),
     };
     Ok(Drawing {
-        w: mm(num(&def["width"])),
-        h: mm(num(&def["height"])),
+        w: length(def.get("width"), "width")?,
+        h: length(def.get("height"), "height")?,
         pins,
         svg,
     })
+}
+
+/// Authoring mistakes in a custom part that would make it render wrongly.
+fn custom_issues(dir: &Path, d: &Drawing) -> Vec<String> {
+    static ROOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<svg\b[^>]*>").unwrap());
+    static ATTR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?:^|\s)(width|height|viewBox)\s*=\s*["']([^"']*)["']"#).unwrap()
+    });
+    let svg_file = dir.join("board.svg");
+    let mut out = Vec::new();
+    match ROOT.find(&d.svg) {
+        None => out.push(format!("{} has no <svg> root element", svg_file.display())),
+        Some(root) => {
+            let mut view_box = false;
+            let mut mm_size = 0;
+            for c in ATTR.captures_iter(root.as_str()) {
+                let (attr, value) = (&c[1], c[2].trim());
+                if attr == "viewBox" {
+                    view_box = true;
+                    continue;
+                }
+                let Some(v) = value
+                    .strip_suffix("mm")
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                else {
+                    continue;
+                };
+                mm_size += 1;
+                let (json_px, key) = if attr == "width" {
+                    (d.w, "width")
+                } else {
+                    (d.h, "height")
+                };
+                if (mm(v) - json_px).abs() > 0.5 {
+                    out.push(format!(
+                        r#"{} {key}="{value}" does not match board.json {key} {} mm"#,
+                        svg_file.display(),
+                        to_fixed(json_px / MM, 2)
+                    ));
+                }
+            }
+            if !view_box && mm_size < 2 {
+                out.push(format!(
+                    "{} needs a viewBox (or width and height in mm), otherwise the drawing is not scaled to the board size",
+                    svg_file.display()
+                ));
+            }
+        }
+    }
+    if d.pins.is_empty() {
+        out.push(format!(
+            "{} defines no pins",
+            dir.join("board.json").display()
+        ));
+    }
+    for p in &d.pins {
+        if p.x < -0.5 || p.y < -0.5 || p.x > d.w + 0.5 || p.y > d.h + 0.5 {
+            out.push(format!(
+                "pin {} at ({}, {}) mm lies outside the {} x {} mm board",
+                p.name,
+                to_fixed(p.x / MM, 2),
+                to_fixed(p.y / MM, 2),
+                to_fixed(d.w / MM, 2),
+                to_fixed(d.h / MM, 2)
+            ));
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------- lookup
@@ -1316,6 +1424,7 @@ pub fn resolve_part(
     t: &str,
     referenced_pins: &[String],
     element_tags: &HashSet<String>,
+    custom: &[PathBuf],
 ) -> Result<PartDef> {
     if t == "wokwi-text" {
         return Ok(PartDef {
@@ -1325,7 +1434,15 @@ pub fn resolve_part(
             pins: Vec::new(),
             svg: None,
             known: false,
+            issues: Vec::new(),
         });
+    }
+    if let Some(dir) = custom_dir_for(t, custom) {
+        let d = board(&dir)?;
+        let issues = custom_issues(&dir, &d);
+        let mut def = d.into_def(Source::Custom);
+        def.issues = issues;
+        return Ok(def);
     }
     if let Some(d) = breadboard(t) {
         return Ok(d.into_def(Source::Builtin));
@@ -1344,6 +1461,7 @@ pub fn resolve_part(
             pins: Vec::new(),
             svg: None,
             known: false,
+            issues: Vec::new(),
         });
     }
     if let Some(dir) = board_dir_for(t) {
@@ -1369,6 +1487,7 @@ pub fn resolve_part(
         pins,
         svg: Some(svg),
         known: known.is_some(),
+        issues: Vec::new(),
     })
 }
 
@@ -1377,14 +1496,31 @@ pub struct TypeInfo {
     pub source: Source,
 }
 
-pub fn list_types(element_tags: &HashSet<String>) -> Vec<TypeInfo> {
+/// Every drawable type. A name is listed once, with the source `resolve_part` uses for it.
+pub fn list_types(element_tags: &HashSet<String>, custom: &[PathBuf]) -> Vec<TypeInfo> {
     let mut out: Vec<TypeInfo> = Vec::new();
     let mut push = |t: &str, source: Source| {
-        out.push(TypeInfo {
-            type_: t.to_string(),
-            source,
-        })
+        if !out.iter().any(|o| o.type_ == t) {
+            out.push(TypeInfo {
+                type_: t.to_string(),
+                source,
+            })
+        }
     };
+    for dir in custom {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        let mut names: Vec<String> = rd
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().join("board.json").is_file())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        for d in names {
+            push(&format!("board-{d}"), Source::Custom);
+        }
+    }
     for (t, _, _) in BB_TYPES {
         push(t, Source::Builtin);
     }
@@ -1419,12 +1555,7 @@ pub fn list_types(element_tags: &HashSet<String>) -> Vec<TypeInfo> {
         }
     }
     for (t, _) in KNOWN_PINS {
-        if !out.iter().any(|o| o.type_ == t) {
-            out.push(TypeInfo {
-                type_: t.to_string(),
-                source: Source::Generic,
-            });
-        }
+        push(t, Source::Generic);
     }
     out.sort_by(|a, b| a.type_.cmp(&b.type_));
     out
