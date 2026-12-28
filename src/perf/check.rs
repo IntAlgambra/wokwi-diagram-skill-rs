@@ -43,9 +43,15 @@ pub struct Piece {
     pub pads: Vec<(Hole, String)>,
 }
 
+pub struct Unplugged {
+    pub pieces: Vec<Piece>,
+    /// Pieces of different nets with solder in neighbouring holes, where a bridge can form.
+    pub close: BTreeSet<(usize, usize)>,
+}
+
 /// What a continuity tester finds on the soldered board with nothing plugged in: pins that
 /// are only joined inside a socketed board are separate pieces.
-pub fn unplugged(items: &[Item], placed: &[Placed], routing: &Routing) -> Vec<Piece> {
+pub fn unplugged(items: &[Item], placed: &[Placed], routing: &Routing) -> Unplugged {
     let mut joined = Joined {
         parent: HashMap::new(),
     };
@@ -73,11 +79,28 @@ pub fn unplugged(items: &[Item], placed: &[Placed], routing: &Routing) -> Vec<Pi
         let root = joined.root(h);
         pieces.entry((net, root)).or_default().push((h, name));
     }
-    pieces
+    let index: HashMap<Hole, usize> = pieces.keys().zip(0..).map(|((_, r), i)| (*r, i)).collect();
+    let pieces: Vec<Piece> = pieces
         .into_iter()
-        .filter(|(_, pads)| pads.len() > 1)
         .map(|((net, _), pads)| Piece { net, pads })
-        .collect()
+        .collect();
+
+    let holes: Vec<Hole> = joined.parent.keys().copied().collect();
+    let soldered: HashMap<Hole, usize> = holes
+        .into_iter()
+        .filter_map(|h| Some((h, *index.get(&joined.root(h))?)))
+        .collect();
+    let mut close = BTreeSet::new();
+    for (h, &a) in &soldered {
+        for next in [Hole::new(h.col + 1, h.row), Hole::new(h.col, h.row + 1)] {
+            if let Some(&b) = soldered.get(&next)
+                && pieces[a].net != pieces[b].net
+            {
+                close.insert((a.min(b), a.max(b)));
+            }
+        }
+    }
+    Unplugged { pieces, close }
 }
 
 /// Everything wrong with the layout; empty when it can be built as drawn.
@@ -334,10 +357,35 @@ mod tests {
             links: vec![along(0, 0), along(0, 2)],
             work: 0.0,
         };
-        let pieces = unplugged(&items, &placed, &routing);
+        let found = unplugged(&items, &placed, &routing);
         assert_eq!(nets.len(), 1);
-        assert_eq!(pieces.len(), 2);
-        assert!(pieces.iter().all(|p| p.pads.len() == 2));
+        assert_eq!(found.pieces.len(), 2);
+        assert!(found.pieces.iter().all(|p| p.pads.len() == 2));
+        assert!(found.close.is_empty());
+    }
+
+    #[test]
+    fn solder_of_two_nets_side_by_side_is_close() {
+        // Net 1 passes one row below net 0; net 2 is a lone pad two rows further down.
+        let (items, placed, _) = dots(&[
+            (0, 0, Some(0)),
+            (4, 0, Some(0)),
+            (0, 2, Some(1)),
+            (4, 2, Some(1)),
+            (2, 4, Some(2)),
+        ]);
+        let detour = [(0, 2), (0, 1), (1, 1), (2, 1), (3, 1), (4, 1), (4, 2)];
+        let routing = Routing {
+            links: vec![along(0, 0), trace(1, &detour)],
+            work: 0.0,
+        };
+        let found = unplugged(&items, &placed, &routing);
+        let nets: Vec<_> = found
+            .close
+            .iter()
+            .map(|(a, b)| (found.pieces[*a].net, found.pieces[*b].net))
+            .collect();
+        assert_eq!(nets, [(0, 1)]);
     }
 
     #[test]

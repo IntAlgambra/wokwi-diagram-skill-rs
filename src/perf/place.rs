@@ -21,11 +21,11 @@ pub struct Found {
 }
 
 const AUTO_EFFORT: usize = 8;
-const CANDIDATES: usize = 4;
-const REFINE: usize = 150;
+const CANDIDATES: usize = 12;
+/// Routed changes per candidate and unit of effort.
+const REFINE: usize = 15;
 /// Rectangles that only touch do not overlap.
 const TOUCH: f64 = 0.05;
-const USB_PRICE: f64 = 3.0;
 
 /// splitmix64
 struct Rng(u64);
@@ -137,6 +137,8 @@ struct Problem<'a> {
     net_terms: Vec<Vec<(usize, usize)>>,
     /// Items the search may change.
     movable: Vec<usize>,
+    /// Items with a USB end.
+    usb: Vec<usize>,
 }
 
 fn overlap_area(a: &Rect, b: &Rect) -> f64 {
@@ -175,6 +177,9 @@ impl<'a> Problem<'a> {
         let movable = (0..items.len())
             .filter(|i| !pins.contains_key(i) || items[*i].variants.len() > 1)
             .collect();
+        let usb = (0..items.len())
+            .filter(|i| !items[*i].usb.is_empty())
+            .collect();
         Problem {
             board,
             items,
@@ -184,6 +189,7 @@ impl<'a> Problem<'a> {
             item_nets,
             net_terms,
             movable,
+            usb,
         }
     }
 
@@ -441,6 +447,13 @@ impl<'a> Problem<'a> {
         n
     }
 
+    fn usb_cost(&self, placed: &[Placed]) -> f64 {
+        self.usb
+            .iter()
+            .map(|i| placed[*i].usb_cost(self.items, placed, self.board))
+            .sum()
+    }
+
     /// The part of the annealing cost that depends on items `i` and `j`.
     fn local_cost(
         &self,
@@ -460,13 +473,12 @@ impl<'a> Problem<'a> {
                 }
             }
         }
-        let mut cost = f64::from(length);
+        let mut cost = f64::from(length) + self.usb_cost(placed);
         let mut crowded = 0;
         for (k, me) in [i, j].into_iter().enumerate() {
             if k == 1 && j == i {
                 break;
             }
-            cost += USB_PRICE * placed[me].usb_inset(self.items, self.board);
             let body = self.body(&placed[me]);
             for (o, other) in placed.iter().enumerate() {
                 if o == me || (k == 1 && o == i) {
@@ -519,34 +531,38 @@ impl<'a> Problem<'a> {
             .then_some(s)
     }
 
-    fn score(&self, placed: &[Placed]) -> (f64, Routing) {
-        let routing = route::route(self.board, self.items, placed, self.nets);
-        let usb: f64 = placed
-            .iter()
-            .map(|p| p.usb_inset(self.items, self.board))
-            .sum();
-        (routing.work + USB_PRICE * usb, routing)
+    /// Route a placement; `None` when it scores worse than `limit`.
+    fn score(&self, placed: &[Placed], limit: f64) -> Option<(f64, Routing)> {
+        let usb = self.usb_cost(placed);
+        let routing = route::route_within(self.board, self.items, placed, self.nets, limit - usb)?;
+        Some((routing.work + usb, routing))
     }
 
-    /// Try small changes on the routed layout and keep those that save work.
-    fn refine(&self, mut state: State, mut found: Found, rng: &mut Rng) -> Found {
+    /// A second, short annealing on the score of the routed layout.
+    fn refine(&self, mut state: State, mut found: Found, steps: usize, rng: &mut Rng) -> Found {
         if self.movable.is_empty() {
             return found;
         }
-        for _ in 0..REFINE {
+        let mut now = found.score;
+        for m in 0..steps {
+            let heat = 15.0 * (0.3f64 / 15.0).powf(m as f64 / steps as f64);
             let Some(mut change) = self.propose(&state, 3, rng) else {
                 continue;
             };
             change.exchange(&mut state);
             let (i, j) = change.items;
             if !self.overlaps(&state.placed, i) && !self.overlaps(&state.placed, j) {
-                let (score, routing) = self.score(&state.placed);
-                if score < found.score - 1e-9 {
-                    found = Found {
-                        placed: state.placed.clone(),
-                        routing,
-                        score,
-                    };
+                // The usual acceptance test, drawn beforehand so that routing can stop early.
+                let limit = now - heat * (1.0 - rng.unit()).ln();
+                if let Some((score, routing)) = self.score(&state.placed, limit) {
+                    now = score;
+                    if score < found.score - 1e-9 {
+                        found = Found {
+                            placed: state.placed.clone(),
+                            routing,
+                            score,
+                        };
+                    }
                     continue;
                 }
             }
@@ -562,7 +578,7 @@ impl<'a> Problem<'a> {
         let rng = |k: usize| Rng(seed.wrapping_mul(1000).wrapping_add(k as u64));
         let mut runs: Vec<(usize, State, Found)> = parallel(effort, |k| {
             let state = self.anneal(&mut rng(k))?;
-            let (score, routing) = self.score(&state.placed);
+            let (score, routing) = self.score(&state.placed, f64::INFINITY)?;
             let placed = state.placed.clone();
             Some((
                 k,
@@ -588,7 +604,7 @@ impl<'a> Problem<'a> {
             best.into_iter().map(|b| Mutex::new(Some(b))).collect();
         parallel(slots.len(), |i| {
             let (k, state, found) = slots[i].lock().unwrap().take().expect("taken once");
-            self.refine(state, found, &mut Rng(!rng(k).0))
+            self.refine(state, found, REFINE * effort, &mut Rng(!rng(k).0))
         })
         .into_iter()
         .reduce(|a, b| if b.score < a.score { b } else { a })

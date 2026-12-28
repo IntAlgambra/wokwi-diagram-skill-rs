@@ -36,7 +36,7 @@ const JUMPER: f64 = 12.0;
 const UNDER: f64 = 30.0;
 const WIRE: f64 = 0.5; // per hole of insulated wire
 
-const ROUNDS: usize = 40;
+const ROUNDS: usize = 20;
 /// Right, down, left, up.
 const DIRS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 /// Search states per hole: 0-3 arrived by trace in that direction, 4 start or just landed,
@@ -114,6 +114,12 @@ struct Path {
     holes: Vec<usize>,
     /// Hole-to-hole edges under its jumpers.
     edges: Vec<usize>,
+}
+
+impl Path {
+    fn work(&self) -> f64 {
+        self.links.iter().map(Link::work).sum()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -278,8 +284,15 @@ impl Router {
             })
             .min()
             .unwrap_or(0);
+        let d = f64::from(d);
+        // On the solder side the rest is a trace, or a jumper that has yet to be paid for.
+        let left = if state % MODES >= FLYING {
+            WIRE * d
+        } else {
+            (TRACE * d).min(JUMPER + WIRE * d)
+        };
         self.heap.push(Node {
-            f: g + WIRE * f64::from(d),
+            f: g + left,
             state: state as u32,
             g,
         });
@@ -536,16 +549,34 @@ fn index(board: Board, h: Hole) -> usize {
 }
 
 pub fn route(board: Board, items: &[Item], placed: &[Placed], nets: &[Net]) -> Routing {
+    route_within(board, items, placed, nets, f64::INFINITY).expect("there is no limit")
+}
+
+/// Like `route`, but gives up as soon as the wiring looks like more work than `limit`.
+pub fn route_within(
+    board: Board,
+    items: &[Item],
+    placed: &[Placed],
+    nets: &[Net],
+    limit: f64,
+) -> Option<Routing> {
     let mut r = Router::new(board, items, placed, nets);
+    let total = |paths: &[Path]| -> f64 { paths.iter().map(Path::work).sum() };
     let mut order: Vec<usize> = (0..nets.len()).collect();
     order.sort_by_key(|n| (r.span(*n), *n));
     let mut paths: Vec<Path> = nets.iter().map(|_| Path::default()).collect();
+    // Every net on its own first: together they rarely take less than that.
     for &n in &order {
         paths[n] = r.route_net(n);
-        r.occupy(&paths[n]);
+    }
+    for p in &paths {
+        r.occupy(p);
     }
     let mut clean = false;
     for _ in 0..ROUNDS {
+        if total(&paths) > limit {
+            return None;
+        }
         if !r.learn() {
             clean = true;
             break;
@@ -575,13 +606,31 @@ pub fn route(board: Board, items: &[Item], placed: &[Placed], nets: &[Net]) -> R
             r.occupy(&paths[n]);
         }
     }
+    // The bargaining leaves detours whose reason is gone: relay each net around the others.
+    r.hard = true;
+    let mut better = true;
+    while better {
+        better = false;
+        for &n in &order {
+            r.release(&paths[n]);
+            let path = r.route_net(n);
+            if path.work() < paths[n].work() - 1e-9 {
+                paths[n] = path;
+                better = true;
+            }
+            r.occupy(&paths[n]);
+        }
+    }
+    if total(&paths) > limit {
+        return None;
+    }
     let links: Vec<(usize, Link)> = paths
         .into_iter()
         .enumerate()
         .flat_map(|(n, p)| p.links.into_iter().map(move |l| (n, l)))
         .collect();
     let work = links.iter().map(|(_, l)| l.work()).sum();
-    Routing { links, work }
+    Some(Routing { links, work })
 }
 
 #[cfg(test)]

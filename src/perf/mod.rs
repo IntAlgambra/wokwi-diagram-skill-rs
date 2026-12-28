@@ -18,6 +18,15 @@ use route::Routing;
 pub const HOLE_PX: f64 = 9.6;
 pub const HOLE_MM: f64 = 2.54;
 
+/// Work units per hole between a USB end and the board edge, and per part before the socket.
+const USB_INSET: f64 = 3.0;
+const USB_BLOCKED: f64 = 100.0;
+/// Half the width of the lane a USB plug needs, in holes (a 12 mm plug).
+const USB_LANE: f64 = 2.4;
+/// Soldering heights up to this one (resistors, DIP chips) stay below the plug of a board
+/// in female headers.
+const USB_CLEARS: u8 = 2;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Hole {
     pub col: i32,
@@ -148,21 +157,78 @@ impl Placed {
         items[self.item].usb.iter().map(move |s| s.turned(rot))
     }
 
-    /// Holes between the USB end and the board edge, beyond the first.
-    pub fn usb_inset(&self, items: &[Item], board: Board) -> f64 {
+    /// The way of the USB plug from side `s` to the board edge, and its length in holes.
+    fn usb_lane(&self, items: &[Item], board: Board, s: Side) -> (Rect, f64) {
         let b = self.body(items);
+        let (right, bottom) = (f64::from(board.cols) - 0.5, f64::from(board.rows) - 0.5);
+        let (x, y) = ((b.x1 + b.x2) / 2.0, (b.y1 + b.y2) / 2.0);
+        let mut lane = Rect {
+            x1: x - USB_LANE,
+            y1: y - USB_LANE,
+            x2: x + USB_LANE,
+            y2: y + USB_LANE,
+        };
+        let gap = match s {
+            Side::Left => {
+                (lane.x1, lane.x2) = (-0.5, b.x1);
+                b.x1 + 0.5
+            }
+            Side::Top => {
+                (lane.y1, lane.y2) = (-0.5, b.y1);
+                b.y1 + 0.5
+            }
+            Side::Right => {
+                (lane.x1, lane.x2) = (b.x2, right);
+                right - b.x2
+            }
+            Side::Bottom => {
+                (lane.y1, lane.y2) = (b.y2, bottom);
+                bottom - b.y2
+            }
+        };
+        (lane, gap)
+    }
+
+    /// Parts too tall for the USB plug to pass, among `placed`.
+    fn in_lane<'a>(
+        &self,
+        items: &'a [Item],
+        placed: &'a [Placed],
+        lane: Rect,
+    ) -> impl Iterator<Item = usize> + use<'a> {
+        let me = self.item;
+        placed
+            .iter()
+            .filter(move |o| {
+                o.item != me && items[o.item].height > USB_CLEARS && o.body(items).overlaps(&lane)
+            })
+            .map(|o| o.item)
+    }
+
+    /// Price of the USB end: its distance from the board edge and the parts before it.
+    pub fn usb_cost(&self, items: &[Item], placed: &[Placed], board: Board) -> f64 {
         self.usb_sides(items)
             .map(|s| {
-                let gap = match s {
-                    Side::Left => b.x1 + 0.5,
-                    Side::Top => b.y1 + 0.5,
-                    Side::Right => f64::from(board.cols) - 0.5 - b.x2,
-                    Side::Bottom => f64::from(board.rows) - 0.5 - b.y2,
-                };
-                (gap - 1.0).max(0.0)
+                let (lane, gap) = self.usb_lane(items, board, s);
+                if gap <= 0.0 {
+                    return 0.0;
+                }
+                let blocked = self.in_lane(items, placed, lane).count();
+                USB_INSET * (gap - 1.0).max(0.0) + USB_BLOCKED * blocked as f64
             })
             .reduce(f64::min)
             .unwrap_or(0.0)
+    }
+
+    /// Items between the USB end and the board edge; none when any possible end is free.
+    pub fn usb_blockers(&self, items: &[Item], placed: &[Placed], board: Board) -> Vec<usize> {
+        self.usb_sides(items)
+            .map(|s| {
+                let (lane, _) = self.usb_lane(items, board, s);
+                self.in_lane(items, placed, lane).collect::<Vec<_>>()
+            })
+            .min_by_key(Vec::len)
+            .unwrap_or_default()
     }
 
     /// How far the body may pass each edge of the outer hole rows, in holes: 3 where the USB
@@ -270,6 +336,30 @@ pub mod testutil {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::perf::footprint::Mount;
+    use crate::perf::route::tests::dots;
+
+    #[test]
+    fn a_tall_part_before_the_usb_end_blocks_it() {
+        let board = Board { cols: 12, rows: 12 };
+        let (mut items, placed, _) = dots(&[(5, 5, None), (6, 1, None), (9, 1, None)]);
+        items[0].mount = Mount::Socket;
+        items[0].usb = vec![Side::Top];
+        items[1].height = 4;
+        items[2].height = 4;
+        let blockers = |items: &[Item], rot: u8| {
+            let mut p = placed.clone();
+            p[0].rot = rot;
+            p[0].usb_blockers(items, &p, board)
+        };
+        assert_eq!(blockers(&items, 0), [1], "the other one is beside the plug");
+        assert!(blockers(&items, 2).is_empty(), "the USB end faces down");
+        items[1].height = 1;
+        assert!(blockers(&items, 0).is_empty(), "the plug passes above");
+        items[1].height = 4;
+        items[0].usb.push(Side::Bottom);
+        assert!(blockers(&items, 0).is_empty(), "the other end is free");
+    }
 
     #[test]
     fn hole_names_round_trip_past_row_z() {

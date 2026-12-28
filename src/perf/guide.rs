@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::check::{Piece, unplugged};
+use super::check::{Unplugged, unplugged};
 use super::footprint::{Item, Mount};
 use super::route::Link;
 use super::{HOLE_MM, Hole, Layout};
@@ -70,6 +70,81 @@ fn header_rows(pads: &[Hole]) -> Vec<(Hole, Hole, usize)> {
         .collect()
 }
 
+/// Wire colour for people: the net list paints ground and unnamed wires in its own shades.
+fn colour(c: &str) -> &str {
+    match c {
+        "#222222" => "black",
+        "#888888" => "any",
+        _ => c,
+    }
+}
+
+/// Whether the straight wire `a`-`b` passes over hole `h`, not counting its ends.
+fn passes(a: Hole, b: Hole, h: Hole) -> bool {
+    let within = |a: i32, b: i32, h: i32| h >= a.min(b) && h <= a.max(b);
+    h != a && h != b && within(a.col, b.col, h.col) && within(a.row, b.row, h.row)
+}
+
+/// Jumpers as (net, end, end), each after those whose soldered ends it covers.
+fn jumpers(l: &Layout) -> Vec<(usize, Hole, Hole)> {
+    let mut open: Vec<_> = l
+        .routing
+        .links
+        .iter()
+        .filter_map(|(n, k)| match k {
+            Link::Jumper(a, b) => Some((*n, *a, *b)),
+            _ => None,
+        })
+        .collect();
+    let mut out = Vec::with_capacity(open.len());
+    while !open.is_empty() {
+        let covers = |(_, a, b): &(usize, Hole, Hole)| {
+            open.iter()
+                .any(|(_, c, d)| passes(*a, *b, *c) || passes(*a, *b, *d))
+        };
+        // In a ring of jumpers that cover each other any one may start.
+        let k = open.iter().position(|j| !covers(j)).unwrap_or(0);
+        out.push(open.remove(k));
+    }
+    out
+}
+
+/// Pairs that must not beep, as (piece, its pads to test against): both supplies, and
+/// whatever has solder side by side.
+fn shorts(l: &Layout, found: &Unplugged) -> Vec<(usize, Vec<String>)> {
+    let supply = |i: usize| l.nets[found.pieces[i].net].is_supply();
+    let mut out = Vec::new();
+    for (i, a) in found.pieces.iter().enumerate() {
+        let mut against = Vec::new();
+        for (j, b) in found.pieces.iter().enumerate().skip(i + 1) {
+            if a.net == b.net || !(found.close.contains(&(i, j)) || supply(i) && supply(j)) {
+                continue;
+            }
+            // A soldered part between the two conducts on its own.
+            let between: Vec<&str> = l
+                .items
+                .iter()
+                .filter(|it| it.mount == Mount::Direct)
+                .filter(|it| {
+                    let on = |n| it.variants[0].pads.iter().any(|p| p.net == Some(n));
+                    on(a.net) && on(b.net)
+                })
+                .map(|it| it.id.as_str())
+                .collect();
+            let (h, name) = &b.pads[0];
+            let mut t = format!("{} ({name})", h.name());
+            if !between.is_empty() {
+                t += &format!(" *through {}*", between.join(", "));
+            }
+            against.push(t);
+        }
+        if !against.is_empty() {
+            out.push((i, against));
+        }
+    }
+    out
+}
+
 fn cell(s: &str) -> String {
     s.replace('|', "\\|")
 }
@@ -130,27 +205,39 @@ pub fn write(
         format!("\n## Step {step}: {t}\n")
     };
 
-    let jumpers: Vec<_> = l
-        .routing
-        .links
-        .iter()
-        .filter(|(_, k)| matches!(k, Link::Jumper(..)))
-        .collect();
+    let jumpers = jumpers(l);
     if !jumpers.is_empty() {
         line(head("jumpers, component side"));
         line("Insulated wire, laid flat on the board; the ends are soldered from below. Some run under a socketed board, so they go in first.\n".into());
         line("| from | to | net | colour | cut length |\n|---|---|---|---|---|".into());
-        for (net, k) in jumpers {
-            if let Link::Jumper(a, b) = k {
-                line(format!(
-                    "| {} | {} | {} | {} | {} mm |",
-                    a.name(),
-                    b.name(),
-                    cell(&l.nets[*net].name),
-                    cell(&l.nets[*net].color),
-                    mm(k.length()) + SPARE_MM
-                ));
+        for (net, a, b) in &jumpers {
+            line(format!(
+                "| {} | {} | {} | {} | {} mm |",
+                a.name(),
+                b.name(),
+                cell(&l.nets[*net].name),
+                cell(colour(&l.nets[*net].color)),
+                mm(Link::Jumper(*a, *b).length()) + SPARE_MM
+            ));
+        }
+        let mut over = Vec::new();
+        for (net, a, b) in &jumpers {
+            for (other, c, d) in jumpers.iter().filter(|j| j.0 != *net) {
+                for h in [c, d].into_iter().filter(|h| passes(*a, *b, **h)) {
+                    over.push(format!(
+                        "- {} → {} ({}) passes over {}, where a {} jumper is soldered",
+                        a.name(),
+                        b.name(),
+                        l.nets[*net].name,
+                        h.name(),
+                        l.nets[*other].name
+                    ));
+                }
             }
+        }
+        if !over.is_empty() {
+            line("\nSolder them in this order, and keep the insulation whole where one passes over the end of another:\n".into());
+            over.into_iter().for_each(&mut line);
         }
     }
 
@@ -260,8 +347,8 @@ pub fn write(
     line("\n## Before you connect power\n".into());
     line("Unplug the boards and modules, use a multimeter in continuity mode.\n".into());
     line("Must beep:\n".into());
-    let pieces = unplugged(&l.items, &l.placed, &l.routing);
-    for p in &pieces {
+    let found = unplugged(&l.items, &l.placed, &l.routing);
+    for p in found.pieces.iter().filter(|p| p.pads.len() > 1) {
         let pads: Vec<String> = p
             .pads
             .iter()
@@ -274,23 +361,23 @@ pub fn write(
             pads[1..].join(", ")
         ));
     }
-    let supply: Vec<&Piece> = pieces
-        .iter()
-        .filter(|p| l.nets[p.net].is_supply())
-        .collect();
-    let mut apart = Vec::new();
-    for (i, a) in supply.iter().enumerate() {
-        for b in supply[i + 1..].iter().filter(|b| b.net != a.net) {
-            let end = |p: &Piece| {
-                let (h, name) = &p.pads[0];
-                format!("{} {} ({name})", l.nets[p.net].name, h.name())
-            };
-            apart.push(format!("- {} to {}", end(a), end(b)));
+    let shorts = shorts(l, &found);
+    if !shorts.is_empty() {
+        line("\nMust **not** beep (the supplies, and every two nets with solder in neighbouring holes; one probe on the first pin, the other on each pin after \"to\"):\n".into());
+        let through = shorts.iter().flat_map(|s| &s.1).any(|t| t.ends_with('*'));
+        for (i, against) in shorts {
+            let p = &found.pieces[i];
+            let (h, name) = &p.pads[0];
+            line(format!(
+                "- **{}**: {} ({name}) to {}",
+                l.nets[p.net].name,
+                h.name(),
+                against.join(", ")
+            ));
         }
-    }
-    if !apart.is_empty() {
-        line("\nMust **not** beep:\n".into());
-        apart.into_iter().for_each(line);
+        if through {
+            line("\n*through*: that part joins the two, so a meter may beep at a low resistance. Measure ohms instead: the value of the part is right, 0 Ω is a bridge.".into());
+        }
     }
     s
 }

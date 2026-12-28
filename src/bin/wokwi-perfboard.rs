@@ -28,6 +28,7 @@ Options:
   --board <cols>x<rows>     hole grid of your board (default: smallest suitable stock size)
   --mount <id>=board|cable|skip          put a part on the board, on a cable, or leave it out
   --pitch <id>=<holes>      holes between the two pin rows, or between the pins of a single row
+  --order <id>=<pin>,<pin>,...           pin order of a module's cable header
   --place <id>=<hole>[,<0|90|180|270>]   pin a part: hole of its first pad and rotation
                             (pin headers by their J<k> name)
   --effort <n>              number of search runs, default 32
@@ -35,7 +36,7 @@ Options:
   --scale <n>               pixel density, default 2
   --json                    print the layout as JSON
 
---mount, --pitch and --place can be repeated. Holes are named row letter + column: A1, C7.
+--mount, --pitch, --order and --place can be repeated. Holes are named row letter + column: A1, C7.
 "#;
 
 struct Args {
@@ -112,6 +113,11 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--pitch" => {
                 let (id, v) = pair(next()?)?;
                 a.options.pitch.insert(id, number(k, &v, 1, 60)?);
+            }
+            "--order" => {
+                let (id, v) = pair(next()?)?;
+                let pins = v.split(',').map(|p| p.trim().to_string()).collect();
+                a.options.order.insert(id, pins);
             }
             "--place" => {
                 let (id, v) = pair(next()?)?;
@@ -317,6 +323,7 @@ async fn run(
         .map(|id| ("--mount", id))
         .collect();
     asked.extend(args.options.pitch.keys().map(|id| ("--pitch", id)));
+    asked.extend(args.options.order.keys().map(|id| ("--order", id)));
     asked.sort_unstable();
     for (option, id) in asked {
         if !known.contains(&id.as_str()) {
@@ -327,6 +334,7 @@ async fn run(
         }
     }
     let built = footprint::build(&parts, net::build(&parts, &wires), &args.options);
+    errors.extend(built.errors);
     warnings.extend(built.warnings);
     notes.extend(built.notes);
     let (items, nets) = (built.items, built.nets);
@@ -384,6 +392,20 @@ async fn run(
         return Ok(fail(&[e], args.json));
     };
     let errors = check::verify(board, &items, &found.placed, &nets, &found.routing);
+    for p in &found.placed {
+        let before: Vec<&str> = p
+            .usb_blockers(&items, &found.placed, board)
+            .into_iter()
+            .map(|i| items[i].id.as_str())
+            .collect();
+        if !before.is_empty() {
+            warnings.push(format!(
+                "{}: {} is in the way of its USB plug; move one of them with --place",
+                items[p.item].id,
+                before.join(", ")
+            ));
+        }
+    }
     let layout = Layout {
         board,
         items,

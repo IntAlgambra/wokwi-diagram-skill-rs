@@ -68,6 +68,15 @@ pub struct Rect {
     pub y2: f64,
 }
 
+impl Rect {
+    /// Rectangles that only touch do not overlap.
+    pub fn overlaps(&self, o: &Rect) -> bool {
+        const TOUCH: f64 = 0.05;
+        self.x2.min(o.x2) - self.x1.max(o.x1) > TOUCH
+            && self.y2.min(o.y2) - self.y1.max(o.y1) > TOUCH
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Footprint {
     pub pads: Vec<Pad>,
@@ -95,12 +104,15 @@ pub struct Item {
 pub struct Options {
     pub mount: HashMap<String, Mount>,
     pub pitch: HashMap<String, i32>,
+    /// Pins of a module's cable header, first to last.
+    pub order: HashMap<String, Vec<String>>,
 }
 
 pub struct Built {
     pub items: Vec<Item>,
     /// Terminals are (item, group); nets with fewer than two are gone.
     pub nets: Vec<Net>,
+    pub errors: Vec<String>,
     pub warnings: Vec<String>,
     pub notes: Vec<String>,
 }
@@ -116,6 +128,14 @@ fn is_dev_board(p: &Part) -> bool {
         Regex::new(r"(?i)(arduino|esp32|esp8266|rp2040|rp2350|pi-pico|stm32|nucleo|xiao|nodemcu|teensy|feather)").unwrap()
     });
     p.mcu || RE.is_match(&p.type_)
+}
+
+/// A two-lead resistor or choke, Wokwi's or a custom one. Not `photoresistor-sensor`, which
+/// is a module.
+fn is_axial(p: &Part) -> bool {
+    static RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(^|[^a-z])(resistor|inductor|choke)").unwrap());
+    p.pins.len() == 2 && RE.is_match(&p.type_)
 }
 
 fn is_small_component(type_: &str) -> bool {
@@ -245,13 +265,19 @@ fn known_variants(p: &Part, groups: &[Group], pitch: Option<i32>) -> Option<(Vec
             y,
         })
     };
-    if p.type_ == "wokwi-resistor" {
+    if is_axial(p) {
+        let (a, b) = (&p.pins[0], &p.pins[1]);
+        let (a, b) = if (b.x, b.y) < (a.x, a.y) {
+            (b, a)
+        } else {
+            (a, b)
+        };
         let spacings = pitch.map_or(vec![4, 3, 5, 6], |n| vec![n]);
         let variants = spacings
             .into_iter()
             .map(|n| {
                 Some(Footprint {
-                    pads: vec![pad("1", 0, 0)?, pad("2", n, 0)?],
+                    pads: vec![pad(&a.name, 0, 0)?, pad(&b.name, n, 0)?],
                     body: rect(-0.4, -0.45, f64::from(n) + 0.4, 0.45),
                 })
             })
@@ -631,6 +657,65 @@ fn title(p: &Part) -> String {
     out
 }
 
+/// The pin order asked for a module's header: `--order`, else `order` in its board.json.
+fn wanted_order(p: &Part, opts: &Options) -> Option<Vec<String>> {
+    opts.order.get(&p.id).cloned().or_else(|| {
+        let list = p.perfboard.get("order")?.as_array()?;
+        Some(
+            list.iter()
+                .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+                .collect(),
+        )
+    })
+}
+
+/// Put a header's pads in the wanted order. A listed pin without a wire keeps its place, so
+/// the header matches the cable.
+fn reorder(
+    p: &Part,
+    groups: &[Group],
+    mut pads: Vec<(usize, String)>,
+    order: &[String],
+) -> Result<Vec<(usize, String)>, String> {
+    let id = &p.id;
+    let mut out: Vec<(usize, String)> = Vec::with_capacity(order.len());
+    for name in order {
+        let name = name.trim();
+        let pin = p
+            .pins
+            .iter()
+            .position(|q| q.name.eq_ignore_ascii_case(name));
+        let group = match pin {
+            Some(i) => groups.iter().position(|g| g.pins.contains(&i)),
+            None => group_named(groups, name),
+        };
+        let Some(g) = group else {
+            let all: Vec<&str> = p.pins.iter().map(|q| q.name.as_str()).collect();
+            return Err(format!(
+                "pin order of {id}: no pin \"{name}\". Pins: {}",
+                all.join(", ")
+            ));
+        };
+        if let Some((_, twin)) = out.iter().find(|(o, _)| *o == g) {
+            return Err(format!(
+                "pin order of {id}: {twin} and {name} are the same connection; list it once"
+            ));
+        }
+        out.push(match pads.iter().position(|(o, _)| *o == g) {
+            Some(k) => pads.remove(k),
+            None => (g, name.to_string()),
+        });
+    }
+    if pads.is_empty() {
+        return Ok(out);
+    }
+    let left: Vec<String> = pads.into_iter().map(|(_, l)| l).collect();
+    Err(format!(
+        "pin order of {id}: {} is wired but not listed",
+        left.join(", ")
+    ))
+}
+
 /// The pads of a cabled module: one per connected group, ordered along the module's connector.
 fn cable_pads(p: &Part, pi: usize, groups: &[Group], nets: &[Net]) -> Vec<(usize, String)> {
     let extent = |f: fn(&crate::parts::Pin) -> f64| {
@@ -670,6 +755,7 @@ fn cable_pads(p: &Part, pi: usize, groups: &[Group], nets: &[Net]) -> Vec<(usize
 pub fn build(parts: &[Part], list: Netlist, opts: &Options) -> Built {
     let Netlist { groups, mut nets } = list;
     let mut items: Vec<Item> = Vec::new();
+    let mut errors = Vec::new();
     let mut warnings = Vec::new();
     let mut notes = Vec::new();
     let mut headers = 0;
@@ -696,10 +782,8 @@ pub fn build(parts: &[Part], list: Netlist, opts: &Options) -> Built {
             _ => None,
         };
         let generic = generic_component(&p.type_);
-        let listed = generic.is_some()
-            || p.type_ == "wokwi-resistor"
-            || known(p).is_some()
-            || is_small_component(&p.type_);
+        let listed =
+            generic.is_some() || is_axial(p) || known(p).is_some() || is_small_component(&p.type_);
         let mut mount = match opts.mount.get(id) {
             Some(Mount::Direct) => on_board,
             Some(m) => *m,
@@ -777,6 +861,11 @@ pub fn build(parts: &[Part], list: Netlist, opts: &Options) -> Built {
         }
 
         if let Some((variants, height)) = found {
+            if opts.order.contains_key(id) {
+                warnings.push(format!(
+                    "{id} is mounted on the board; --order has no effect"
+                ));
+            }
             let mut usb = Vec::new();
             if mount == Mount::Socket {
                 if let Some(s) = usb_side(p) {
@@ -808,7 +897,16 @@ pub fn build(parts: &[Part], list: Netlist, opts: &Options) -> Built {
         if opts.pitch.contains_key(id) {
             warnings.push(format!("{id} is wired by cable; --pitch has no effect"));
         }
-        let pads = cable_pads(p, pi, &groups[pi], &nets);
+        let mut pads = cable_pads(p, pi, &groups[pi], &nets);
+        if let Some(order) = wanted_order(p, opts) {
+            match reorder(p, &groups[pi], pads, &order) {
+                Ok(sorted) => pads = sorted,
+                Err(e) => {
+                    errors.push(e);
+                    continue;
+                }
+            }
+        }
         for chunk in pads.chunks(MAX_HEADER) {
             let name = loop {
                 headers += 1;
@@ -872,6 +970,7 @@ pub fn build(parts: &[Part], list: Netlist, opts: &Options) -> Built {
     Built {
         items,
         nets,
+        errors,
         warnings,
         notes,
     }
@@ -965,6 +1064,60 @@ mod tests {
         let pill = || board("board-stm32-blackpill", 78.22, 200.79, &pins);
         assert_eq!(built(pill(), &["L0"]).items[0].mount, Mount::Socket);
         assert_eq!(built(pill(), &["led"]).items[0].mount, Mount::Cable);
+    }
+
+    #[test]
+    fn a_custom_resistor_is_soldered_in_but_a_photoresistor_module_is_not() {
+        let ends = [("B".to_string(), 60.0, 5.0), ("A".to_string(), 0.0, 5.0)];
+        let b = built(board("board-resistor-47r", 60.0, 10.0, &ends), &["A", "B"]);
+        assert_eq!(b.items[0].mount, Mount::Direct);
+        assert_eq!(b.items[0].height, 1);
+        let labels: Vec<&str> = b.items[0].variants[0]
+            .pads
+            .iter()
+            .map(|p| p.label.as_str())
+            .collect();
+        assert_eq!(labels, ["A", "B"]);
+        let b = built(
+            board("wokwi-photoresistor-sensor", 60.0, 10.0, &ends),
+            &["A", "B"],
+        );
+        assert_eq!(b.items[0].mount, Mount::Cable);
+    }
+
+    /// Header pads of `probe` wired by A and C only, in the order asked for.
+    fn ordered(order: &[&str]) -> Result<Vec<(String, bool)>, String> {
+        let parts = [probe(), {
+            let mut o = probe();
+            o.id = "t".into();
+            o
+        }];
+        let wires = [
+            wire(&parts, "s:A", "t:A", "red"),
+            wire(&parts, "s:C", "t:C", "black"),
+        ];
+        let mut opts = Options::default();
+        let list = order.iter().map(|s| s.to_string()).collect();
+        opts.order.insert("s".into(), list);
+        let b = build(&parts, net::build(&parts, &wires), &opts);
+        if let Some(e) = b.errors.into_iter().next() {
+            return Err(e);
+        }
+        let pads = &b.items[0].variants[0].pads;
+        Ok(pads
+            .iter()
+            .map(|p| (p.label.clone(), p.net.is_some()))
+            .collect())
+    }
+
+    #[test]
+    fn a_header_takes_the_order_of_the_cable() {
+        let pads = ordered(&["c", "B", "A"]).unwrap();
+        let expect = [("C", true), ("B", false), ("A", true)];
+        assert_eq!(pads, expect.map(|(l, n)| (l.to_string(), n)));
+        assert!(ordered(&["C"]).unwrap_err().contains("A is wired"));
+        assert!(ordered(&["C", "A", "X"]).unwrap_err().contains("no pin"));
+        assert!(ordered(&["C", "A", "C"]).unwrap_err().contains("once"));
     }
 
     #[test]

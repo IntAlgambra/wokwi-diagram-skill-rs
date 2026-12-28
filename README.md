@@ -145,6 +145,7 @@ headers at the board edge. It searches for the layout with the least soldering w
 checks the result for shorts, opens and collisions; the layout is the best one found, not a
 proven optimum. Component sizes are typical ones: compare them with your parts, measure the
 pin-row spacing when it warns about it, and correct with `--pitch`, `--place` and `--mount`.
+`--order mic=SCK,WS,SD,VDD,GND` puts the pins of a cable header in the order of your cable.
 
 ### Modules that no library has
 

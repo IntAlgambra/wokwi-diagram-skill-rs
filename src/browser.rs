@@ -230,6 +230,11 @@ const PLACE_PARTS_JS: &str = r#"async (specs) => {
       const rec = { id: s.id, w: Math.round(r.width * 100) / 100, h: Math.round(r.height * 100) / 100 };
       if (s.source === 'element') {
         rec.pins = (s._el.pinInfo || []).map((p) => ({ name: p.name, x: Math.round(p.x * 100) / 100, y: Math.round(p.y * 100) / 100 }));
+        // Pins count from the top of the drawing. A drawing lower than a line of text (the
+        // resistor) is set on the text baseline, away from its pins; move it back.
+        const svg = s._el.shadowRoot && [...s._el.shadowRoot.children].find((k) => k.tagName === 'svg');
+        const drop = svg ? svg.getBoundingClientRect().top - s._el.getBoundingClientRect().top : 0;
+        if (drop > 0.5) svg.style.transform = `translateY(${-drop}px)`;
       }
       out.push(rec);
     }

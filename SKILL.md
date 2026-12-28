@@ -158,10 +158,11 @@ on macOS). A custom part wins over every other source with the same type name.
    wokwi.com; this renderer ignores it.
 
    Optional, for `wokwi-perfboard` only:
-   `"perfboard": { "mount": "board"|"cable", "pitch": n, "usb": "top"|"bottom"|"left"|"right" }`.
+   `"perfboard": { "mount": "board"|"cable", "pitch": n, "usb": "top"|"bottom"|"left"|"right", "order": ["VCC", "GND", ...] }`.
    `mount`: on the board or on a cable; `pitch`: holes between the two pin rows as measured
    on the real module (or between the pins of a single row); `usb`: the side of the drawing
-   with the USB connector. All keys are optional. `"mcu": "<chip>"` marks a dev board.
+   with the USB connector; `order`: pins of the cable header, first to last (list an unwired
+   pin to keep its place in the cable). All keys are optional. `"mcu": "<chip>"` marks a dev board.
 3. **board.svg**: root `<svg xmlns="http://www.w3.org/2000/svg" width="<W>mm"
    height="<H>mm" viewBox="0 0 <W> <H>">` with W/H equal to board.json, so 1 user unit = 1 mm.
    Draw the side that shows the pins (often the back), in flat colours: board outline,
@@ -208,12 +209,15 @@ board edge. A diagram drawn on a breadboard works too: the breadboard itself is 
 3. **Read every WARNING and note.** A warning about the spacing between a dev board's pin rows
    is a guess from the drawing: ask the user to measure it (or check the vendor's dimension
    drawing) before they solder, then rerun with `--pitch <id>=<holes>`.
-4. **Look at the PNG**: USB connector reachable at the board edge, pin headers where the
-   cables should leave, parts the user touches (buttons, knobs) not buried.
+4. **Look at the PNG**: USB connector reachable at the board edge (a WARNING names tall parts
+   in its way), pin headers where the cables should leave, parts the user touches (buttons,
+   knobs) not buried.
 5. Adjust and rerun: `--place <id>=<hole>,<0|90|180|270>` pins a part (hole of its first pad;
    copy the values of parts to keep from the report), `--mount <id>=board|cable|skip` changes
-   how it is mounted, `--pitch` also sets the lead spacing of the user's actual component
-   (potentiometer, buzzer, resistor). `--effort 100` searches longer, `--seed 2` elsewhere.
+   how it is mounted, `--order <id>=<pin>,<pin>,...` puts a cable header's pins in the order
+   of the user's cable (default: as drawn on the module), `--pitch` also sets the lead spacing
+   of the user's actual component (potentiometer, buzzer, resistor). `--effort 100` searches
+   longer, `--seed 2` elsewhere.
 6. Exit code 0 means an independent check found no short, open or collision. Deliver the PNG
    and the `.md`. Call it the best layout found, never "optimal", and point the user to the
    guide's continuity checks before power-up.
