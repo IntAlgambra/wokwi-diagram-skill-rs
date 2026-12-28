@@ -1,6 +1,6 @@
 ---
 name: wokwi-diagram
-description: Draw hobbyist-style wiring diagrams (pictures of real boards and parts joined by coloured wires, like Fritzing/Wokwi/YouTube tutorials) for Arduino, ESP32, Raspberry Pi Pico and similar projects. Writes a Wokwi diagram.json and renders it to PNG locally and offline. Use whenever the user wants a wiring diagram, breadboard view, "how do I connect X to Y" picture, or a diagram.json for Wokwi - not for conventional schematic symbols.
+description: Draw hobbyist-style wiring diagrams (pictures of real boards and parts joined by coloured wires, like Fritzing/Wokwi/YouTube tutorials) for Arduino, ESP32, Raspberry Pi Pico and similar projects. Writes a Wokwi diagram.json and renders it to PNG locally and offline, and lays the circuit out on 2.54 mm perfboard for soldering (component side, solder side, build guide). Use whenever the user wants a wiring diagram, breadboard view, "how do I connect X to Y" picture, a diagram.json for Wokwi, or a perfboard / prototype board layout - not for conventional schematic symbols.
 ---
 
 # Wokwi wiring diagrams
@@ -25,7 +25,8 @@ If the command is not found, tell the user to install it with
 `cargo install --git https://github.com/IntAlgambra/wokwi-diagram-skill-rs` (needs Rust), or
 to download `wokwi-diagram-x86_64-pc-windows-msvc.exe` from
 https://github.com/IntAlgambra/wokwi-diagram-skill-rs/releases, rename it to
-`wokwi-diagram.exe` and put it on PATH. If it reports `Could not start a headless browser`,
+`wokwi-diagram.exe` and put it on PATH. `wokwi-perfboard` (see "Perfboard layout") is
+installed the same way, from the same places. If it reports `Could not start a headless browser`,
 run `wokwi-diagram --setup-browser` once (downloads Chromium), then retry.
 `wokwi-diagram --help` lists every command and option.
 
@@ -155,6 +156,13 @@ on macOS). A custom part wins over every other source with the same type name.
    follow Wokwi conventions: silkscreen names, repeated names numbered `GND.1`, `GND.2`;
    GPIOs as the board's family does it (`GP16` on RP2040 boards). `target` is only used by
    wokwi.com; this renderer ignores it.
+
+   Optional, for `wokwi-perfboard` only:
+   `"perfboard": { "mount": "board"|"cable", "pitch": n, "usb": "top"|"bottom"|"left"|"right", "order": ["VCC", "GND", ...] }`.
+   `mount`: on the board or on a cable; `pitch`: holes between the two pin rows as measured
+   on the real module (or between the pins of a single row); `usb`: the side of the drawing
+   with the USB connector; `order`: pins of the cable header, first to last (list an unwired
+   pin to keep its place in the cable). All keys are optional. `"mcu": "<chip>"` marks a dev board.
 3. **board.svg**: root `<svg xmlns="http://www.w3.org/2000/svg" width="<W>mm"
    height="<H>mm" viewBox="0 0 <W> <H>">` with W/H equal to board.json, so 1 user unit = 1 mm.
    Draw the side that shows the pins (often the back), in flat colours: board outline,
@@ -182,6 +190,37 @@ Types `wokwi-breadboard`, `wokwi-breadboard-half`, `wokwi-breadboard-mini`. Hole
 hole coordinates with `--pins wokwi-breadboard-half`, part pins with `--pins <type>`) and add
 a hidden connection per pin: `[ "led1:A", "bb1:14t.a", "", [] ]`. The renderer warns if a pin
 is more than 3 px from its hole. Jumper wires go hole to hole with normal colours.
+
+## Perfboard layout
+
+Only when the user wants to **solder** the circuit (perfboard, protoboard, prototype PCB).
+`wokwi-perfboard diagram.json` turns a finished diagram into an assembly plan for a
+pad-per-hole 2.54 mm board. It writes `diagram.perfboard.png` (component side, and the solder
+side as seen with the board turned over) and `diagram.perfboard.md` (build guide: parts,
+steps, cables, continuity checks), and prints a report.
+
+Dev boards plug into female headers, bare components (resistors, LEDs, buttons, DIP chips,
+...) are soldered in, every other module is cabled to a pin header `J1`, `J2`, ... at the
+board edge. A diagram drawn on a breadboard works too: the breadboard itself is left out.
+
+1. The diagram must render without ERRORs first; the electrical connections come from it.
+2. Run it. Without `--board` it picks a stock size; pass `--board <cols>x<rows>` (holes) only
+   when the user mentions a board they own.
+3. **Read every WARNING and note.** A warning about the spacing between a dev board's pin rows
+   is a guess from the drawing: ask the user to measure it (or check the vendor's dimension
+   drawing) before they solder, then rerun with `--pitch <id>=<holes>`.
+4. **Look at the PNG**: USB connector reachable at the board edge (a WARNING names tall parts
+   in its way), pin headers where the cables should leave, parts the user touches (buttons,
+   knobs) not buried.
+5. Adjust and rerun: `--place <id>=<hole>,<0|90|180|270>` pins a part (hole of its first pad;
+   copy the values of parts to keep from the report), `--mount <id>=board|cable|skip` changes
+   how it is mounted, `--order <id>=<pin>,<pin>,...` puts a cable header's pins in the order
+   of the user's cable (default: as drawn on the module), `--pitch` also sets the lead spacing
+   of the user's actual component (potentiometer, buzzer, resistor). `--effort 100` searches
+   longer, `--seed 2` elsewhere.
+6. Exit code 0 means an independent check found no short, open or collision. Deliver the PNG
+   and the `.md`. Call it the best layout found, never "optimal", and point the user to the
+   guide's continuity checks before power-up.
 
 ## Gotchas
 

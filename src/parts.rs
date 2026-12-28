@@ -21,9 +21,10 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result, anyhow};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::setup::{boards_dir, user_boards_dir};
-use crate::util::{esc, fmt_num as f, js_fixed, to_fixed};
+use crate::util::{esc, fmt_num as f, js_fixed, js_truthy, to_fixed};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Pin {
@@ -79,6 +80,10 @@ pub struct PartDef {
     pub known: bool,
     /// Problems found in a custom part's files (reported as warnings).
     pub issues: Vec<String>,
+    /// board.json names a microcontroller.
+    pub mcu: bool,
+    /// The `perfboard` key of board.json (`Null` when absent).
+    pub perfboard: Value,
 }
 
 /// Size, pins and SVG of a drawing generated or shipped by this crate.
@@ -99,6 +104,8 @@ impl Drawing {
             svg: Some(self.svg),
             known: false,
             issues: Vec::new(),
+            mcu: false,
+            perfboard: Value::Null,
         }
     }
 }
@@ -1302,7 +1309,24 @@ fn custom_dir_for(t: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
         .find(|d| d.join("board.json").is_file())
 }
 
-fn board(dir: &Path) -> Result<Drawing> {
+/// A part read from board.json + board.svg.
+struct Board {
+    drawing: Drawing,
+    mcu: bool,
+    perfboard: Value,
+}
+
+impl Board {
+    fn into_def(self, source: Source) -> PartDef {
+        PartDef {
+            mcu: self.mcu,
+            perfboard: self.perfboard,
+            ..self.drawing.into_def(source)
+        }
+    }
+}
+
+fn board(dir: &Path) -> Result<Board> {
     let json = dir.join("board.json");
     let def = read_json_loose(&json)?;
     let svg = std::fs::read_to_string(dir.join("board.svg"))
@@ -1325,11 +1349,15 @@ fn board(dir: &Path) -> Result<Drawing> {
             .collect::<Result<_>>()?,
         _ => Vec::new(),
     };
-    Ok(Drawing {
-        w: length(def.get("width"), "width")?,
-        h: length(def.get("height"), "height")?,
-        pins,
-        svg,
+    Ok(Board {
+        drawing: Drawing {
+            w: length(def.get("width"), "width")?,
+            h: length(def.get("height"), "height")?,
+            pins,
+            svg,
+        },
+        mcu: def.get("mcu").is_some_and(js_truthy),
+        perfboard: def.get("perfboard").cloned().unwrap_or(Value::Null),
     })
 }
 
@@ -1435,11 +1463,13 @@ pub fn resolve_part(
             svg: None,
             known: false,
             issues: Vec::new(),
+            mcu: false,
+            perfboard: Value::Null,
         });
     }
     if let Some(dir) = custom_dir_for(t, custom) {
         let d = board(&dir)?;
-        let issues = custom_issues(&dir, &d);
+        let issues = custom_issues(&dir, &d.drawing);
         let mut def = d.into_def(Source::Custom);
         def.issues = issues;
         return Ok(def);
@@ -1462,6 +1492,8 @@ pub fn resolve_part(
             svg: None,
             known: false,
             issues: Vec::new(),
+            mcu: false,
+            perfboard: Value::Null,
         });
     }
     if let Some(dir) = board_dir_for(t) {
@@ -1488,6 +1520,8 @@ pub fn resolve_part(
         svg: Some(svg),
         known: known.is_some(),
         issues: Vec::new(),
+        mcu: false,
+        perfboard: Value::Null,
     })
 }
 

@@ -8,17 +8,20 @@
 An agent skill that draws hobbyist-style wiring diagrams (real-looking boards and parts
 joined by coloured wires) for Arduino / ESP32 / Pi Pico projects. The agent writes a
 Wokwi `diagram.json`; a local renderer turns it into a PNG. No Wokwi account, no upload,
-no internet needed after setup.
+no internet needed after setup. When you want to solder the circuit, a second program lays
+it out on 2.54 mm perfboard.
 
 ![example](examples/esp32-weather/diagram.png)
 
 ## Install for omp (oh-my-pi)
 
-The skill has two pieces:
+The skill has these pieces:
 
 - **`wokwi-diagram`**, a single program on your PATH that renders and checks diagrams. The
   Wokwi Elements drawings are built into it, and it runs an installed Chrome or Microsoft
   Edge in headless mode. It needs nothing else at run time.
+- **`wokwi-perfboard`**, a second program of the same kind that turns a finished diagram into
+  a perfboard assembly plan. Only needed for soldering.
 - **The skill folder `wokwi-diagram/`**, holding `SKILL.md` (the instructions the agent
   loads) and `references/parts.md` (part types and pin names). The agent reads nothing else.
 
@@ -34,9 +37,10 @@ You don't need the source code. Install the program, then the two skill files.
 
 - **Prebuilt (Windows):** download `wokwi-diagram-x86_64-pc-windows-msvc.exe` from the
   [Releases page](https://github.com/IntAlgambra/wokwi-diagram-skill-rs/releases), rename it
-  to `wokwi-diagram.exe` and put it in a folder on your PATH.
+  to `wokwi-diagram.exe` and put it in a folder on your PATH. Do the same with
+  `wokwi-perfboard-x86_64-pc-windows-msvc.exe` (`wokwi-perfboard.exe`).
 - **With Rust (any OS):**
-  `cargo install --git https://github.com/IntAlgambra/wokwi-diagram-skill-rs`
+  `cargo install --git https://github.com/IntAlgambra/wokwi-diagram-skill-rs` (installs both)
 
 **2. The skill files.** Each release has `wokwi-diagram-skill.zip` with a `wokwi-diagram/`
 folder in it. Extract it into the skills folder:
@@ -123,10 +127,25 @@ wokwi-diagram --pins wokwi-arduino-nano     # pin names + coordinates
 wokwi-diagram --pins board-my-module my/diagram.json   # a custom part from my/boards/
 wokwi-diagram --list                        # every drawable part type
 wokwi-diagram --help
+
+wokwi-perfboard my/diagram.json                 # perfboard layout: PNG + build guide
+wokwi-perfboard my/diagram.json --board 24x18   # on a board of 24 x 18 holes
+wokwi-perfboard --help
 ```
 
 The same `diagram.json` opens on wokwi.com (paste it into the diagram.json tab) or in
 Wokwi for VS Code if you want to simulate.
+
+### Soldering it on perfboard
+
+`wokwi-perfboard` writes `diagram.perfboard.png` (component side and mirrored solder side) and
+`diagram.perfboard.md` (parts, soldering steps, cable tables, continuity checks). Dev boards
+go into female headers, bare components are soldered in, other modules are cabled to pin
+headers at the board edge. It searches for the layout with the least soldering work and
+checks the result for shorts, opens and collisions; the layout is the best one found, not a
+proven optimum. Component sizes are typical ones: compare them with your parts, measure the
+pin-row spacing when it warns about it, and correct with `--pitch`, `--place` and `--mount`.
+`--order mic=SCK,WS,SD,VDD,GND` puts the pins of a cable header in the order of your cable.
 
 ### Modules that no library has
 
@@ -153,6 +172,7 @@ board.svg whose size does not match board.json and about pins outside the board.
 SKILL.md                 instructions the agent loads              } the skill folder
 references/parts.md      part types, pin names, attributes         } (wokwi-diagram-skill.zip)
 src/                     renderer + validator + auto-router (Rust CLI `wokwi-diagram`)
+src/perf/                perfboard placement, routing, checks, guide (CLI `wokwi-perfboard`)
 assets/wokwi-elements/   @wokwi/elements bundle compiled into the binary (MIT)
 assets/parts/            part drawings not in the Wokwi Elements library (MIT, from wokwi-docs)
 examples/                sample diagrams with rendered PNGs (rp2040-touch-lcd: a custom part)

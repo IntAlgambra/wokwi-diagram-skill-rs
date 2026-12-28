@@ -12,6 +12,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release --locked
       - run: Copy-Item target/release/wokwi-diagram.exe wokwi-diagram-x86_64-pc-windows-msvc.exe
+      - run: Copy-Item target/release/wokwi-perfboard.exe wokwi-perfboard-x86_64-pc-windows-msvc.exe
       # The skill itself: only the files the agent reads, in a wokwi-diagram/ folder.
       - run: |
           New-Item -ItemType Directory -Path pkg/wokwi-diagram/references | Out-Null
@@ -22,4 +23,5 @@ jobs:
         with:
           files: |
             wokwi-diagram-x86_64-pc-windows-msvc.exe
+            wokwi-perfboard-x86_64-pc-windows-msvc.exe
             wokwi-diagram-skill.zip
