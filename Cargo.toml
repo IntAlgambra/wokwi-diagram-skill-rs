@@ -4,10 +4,19 @@ version = "1.0.0"
 edition = "2024"
 license = "MIT"
 description = "Render Wokwi diagram.json wiring diagrams to PNG locally"
+default-run = "wokwi-diagram"
+
+[lib]
+name = "wokwi_diagram"
+path = "src/lib.rs"
 
 [[bin]]
 name = "wokwi-diagram"
 path = "src/main.rs"
+
+[[bin]]
+name = "wokwi-perfboard"
+path = "src/bin/wokwi-perfboard.rs"
 
 [dependencies]
 chromiumoxide = { version = "0.9.1", features = ["fetcher", "rustls", "zip8"] }

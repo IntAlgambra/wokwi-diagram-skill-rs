@@ -6,18 +6,11 @@
 //
 // Run with --help for all options.
 
-mod autoroute;
-mod browser;
-mod parts;
-mod render;
-mod route;
-mod setup;
-mod util;
-
 use std::process::ExitCode;
 
-use render::Args;
-use util::js_parse_float;
+use wokwi_diagram::render::{self, Args};
+use wokwi_diagram::util::js_parse_float;
+use wokwi_diagram::{browser, setup};
 
 const HELP: &str = r#"Usage:
   wokwi-diagram <diagram.json> [options]    render diagram to PNG and print a layout report
@@ -129,15 +122,7 @@ async fn run(args: &Args) -> anyhow::Result<i32> {
 }
 
 fn main() -> ExitCode {
-    // Edge relaunches itself as a detached process when started under a Windows compatibility
-    // layer (inherited through __COMPAT_LAYER); the launcher then exits and the CDP connection
-    // can never be made. Removed before the runtime starts, while this is the only thread.
-    unsafe { std::env::remove_var("__COMPAT_LAYER") };
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("cannot start the async runtime");
-    rt.block_on(async_main())
+    wokwi_diagram::block_on(async_main())
 }
 
 async fn async_main() -> ExitCode {

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::Result;
+use chromiumoxide::Page;
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -47,6 +48,11 @@ pub struct Args {
 pub struct Part {
     pub id: String,
     pub type_: String,
+    pub attrs: Value,
+    /// board.json names a microcontroller
+    pub mcu: bool,
+    /// the `perfboard` key of board.json (`Null` when absent)
+    pub perfboard: Value,
     pub hide: bool,
     pub left: f64,
     pub top: f64,
@@ -80,6 +86,15 @@ pub struct Wire {
     pub points: Vec<Pt>,
     pub steps: Vec<Value>,
     pub idx: usize,
+}
+
+/// A diagram with every part drawn in the page and measured, and every connection resolved.
+pub struct Loaded {
+    pub parts: Vec<Part>,
+    pub wires: Vec<Wire>,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    pub notes: Vec<String>,
 }
 
 /// Serialise like the Wokwi editor: one part / connection per line.
@@ -518,19 +533,18 @@ fn conn_end(v: &Value) -> Option<(String, String)> {
     Some((s[..i].to_string(), s[i + 1..].to_string()))
 }
 
-pub async fn cmd_render(session: &Session, args: &Args) -> Result<i32> {
-    let input_arg = args.input.as_deref().unwrap_or_default();
-    let input = std::path::absolute(input_arg)?;
-    let mut diagram: Value = match std::fs::read_to_string(&input)
-        .map_err(|e| e.to_string())
-        .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
-    {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("ERROR: cannot read {input_arg}: {e}");
-            return Ok(1);
-        }
-    };
+/// The absolute path and the content of a diagram file.
+pub fn read_diagram(input: &str) -> std::result::Result<(PathBuf, Value), String> {
+    let fail = |e: String| format!("cannot read {input}: {e}");
+    let path = std::path::absolute(input).map_err(|e| fail(e.to_string()))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| fail(e.to_string()))?;
+    let diagram = serde_json::from_str(&text).map_err(|e| fail(e.to_string()))?;
+    Ok((path, diagram))
+}
+
+/// Resolve, place and measure every part of `diagram` in `page`, and resolve its connections.
+/// `project` is the folder whose `boards/` holds custom parts.
+pub async fn load_diagram(page: &Page, diagram: &Value, project: &Path) -> Result<Loaded> {
     let mut errors: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
@@ -560,9 +574,8 @@ pub async fn cmd_render(session: &Session, args: &Args) -> Result<i32> {
         }
     }
 
-    let custom = custom_dirs(input.parent().unwrap_or(Path::new("")));
-    let page = open_page(session, args.scale).await?;
-    let tags = confirmed_tags(&page).await?;
+    let custom = custom_dirs(project);
+    let tags = confirmed_tags(page).await?;
 
     struct Spec {
         id: String,
@@ -647,7 +660,7 @@ pub async fn cmd_render(session: &Session, args: &Args) -> Result<i32> {
             h: s.def.h,
         })
         .collect();
-    let measured = place_parts(&page, &page_specs).await?;
+    let measured = place_parts(page, &page_specs).await?;
     drop(page_specs);
     let parts: Vec<Part> = specs
         .into_iter()
@@ -681,6 +694,9 @@ pub async fn cmd_render(session: &Session, args: &Args) -> Result<i32> {
                 bbox: part_box(s.left, s.top, w, h, s.rotate),
                 id: s.id,
                 type_: s.type_,
+                attrs: s.attrs,
+                mcu: s.def.mcu,
+                perfboard: s.def.perfboard,
                 hide: s.hide,
                 left: s.left,
                 top: s.top,
@@ -787,6 +803,37 @@ pub async fn cmd_render(session: &Session, args: &Args) -> Result<i32> {
             idx,
         });
     }
+    Ok(Loaded {
+        parts,
+        wires,
+        errors,
+        warnings,
+        notes,
+    })
+}
+
+pub async fn cmd_render(session: &Session, args: &Args) -> Result<i32> {
+    let (input, mut diagram) = match read_diagram(args.input.as_deref().unwrap_or_default()) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("ERROR: {e}");
+            return Ok(1);
+        }
+    };
+    let page = open_page(session, args.scale).await?;
+    let project = input.parent().unwrap_or(Path::new(""));
+    let Loaded {
+        parts,
+        mut wires,
+        mut errors,
+        mut warnings,
+        mut notes,
+    } = load_diagram(&page, &diagram, project).await?;
+    let by_id: HashMap<&str, usize> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.id.as_str(), i))
+        .collect();
 
     if args.autoroute && errors.is_empty() {
         let visible: Vec<usize> = (0..wires.len()).filter(|&i| wires[i].visible).collect();
@@ -1031,7 +1078,7 @@ pub async fn cmd_render(session: &Session, args: &Args) -> Result<i32> {
 }
 
 /// The output path relative to the current directory when it is inside it.
-fn display_relative(p: &Path) -> String {
+pub fn display_relative(p: &Path) -> String {
     std::env::current_dir()
         .ok()
         .and_then(|cwd| p.strip_prefix(cwd).ok().map(|r| r.display().to_string()))
